@@ -1,4 +1,5 @@
 // index.js
+
 const express = require("express");
 const cors = require("cors");
 const { spawn } = require("child_process");
@@ -9,8 +10,21 @@ const PORT = process.env.PORT || 3000;
 app.use(cors());
 app.use(express.json());
 
+/**
+ * Root route
+ */
 app.get("/", (req, res) => {
   res.send("✅ yt-dlp backend running");
+});
+
+/**
+ * Health check (IMPORTANT for Render)
+ */
+app.get("/health", (req, res) => {
+  res.json({
+    ok: true,
+    message: "Backend running",
+  });
 });
 
 /**
@@ -18,9 +32,19 @@ app.get("/", (req, res) => {
  */
 function getVideoInfo(url) {
   return new Promise((resolve, reject) => {
-    const ytDlp = spawn("yt-dlp", ["-J", "--no-playlist", url], {
-      env: { ...process.env, SSL_CERT_FILE: "/etc/ssl/cert.pem" },
-    });
+    const ytDlp = spawn(
+      "yt-dlp",
+      [
+        "-J",
+        "--no-playlist",
+        "--no-warnings",
+        "--no-check-certificate",
+        url,
+      ],
+      {
+        env: { ...process.env, SSL_CERT_FILE: "/etc/ssl/certs/ca-certificates.crt" },
+      }
+    );
 
     let output = "";
     let errorOutput = "";
@@ -37,7 +61,7 @@ function getVideoInfo(url) {
       try {
         const json = JSON.parse(output);
 
-        let formats = json.formats
+        let formats = (json.formats || [])
           .filter(
             (f) =>
               f.format_id &&
@@ -48,7 +72,7 @@ function getVideoInfo(url) {
             quality:
               f.vcodec === "none"
                 ? `${Math.round(f.abr || 0)} kbps (Audio)`
-                : `${f.width}x${f.height}`,
+                : `${f.width || 0}x${f.height || 0}`,
             sizeMB: f.filesize
               ? (f.filesize / 1024 / 1024).toFixed(1)
               : "0",
@@ -81,30 +105,45 @@ function getVideoInfo(url) {
  */
 app.get("/info", async (req, res) => {
   const url = req.query.url;
-  if (!url)
-    return res.status(400).json({ error: "Missing url parameter" });
+
+  if (!url) {
+    return res.status(400).json({
+      success: false,
+      error: "Missing url parameter",
+    });
+  }
 
   try {
     const data = await getVideoInfo(url);
-    res.json(data);
+    res.json({
+      success: true,
+      ...data,
+    });
   } catch (err) {
-    res.status(500).json({ error: err });
+    res.status(500).json({
+      success: false,
+      error: err,
+    });
   }
 });
 
 /**
  * GET /qinfo?url=
- * (Flutter compatibility fix)
+ * (Flutter-compatible endpoint)
  */
 app.get("/qinfo", async (req, res) => {
   const url = req.query.url;
-  if (!url)
-    return res.status(400).json({ success: false, error: "Missing url" });
+
+  if (!url) {
+    return res.status(400).json({
+      success: false,
+      error: "Missing url",
+    });
+  }
 
   try {
     const data = await getVideoInfo(url);
 
-    // Optional: Flutter-friendly wrapper format
     res.json({
       success: true,
       ...data,
@@ -123,29 +162,49 @@ app.get("/qinfo", async (req, res) => {
 app.get("/download", (req, res) => {
   const { url, format } = req.query;
 
-  if (!url || !format)
-    return res
-      .status(400)
-      .json({ error: "Missing url or format parameter" });
+  if (!url || !format) {
+    return res.status(400).json({
+      success: false,
+      error: "Missing url or format parameter",
+    });
+  }
 
   res.setHeader("Content-Disposition", "attachment");
   res.setHeader("Content-Type", "application/octet-stream");
 
-  const ytDlp = spawn("yt-dlp", ["-f", format, "-o", "-", url], {
-    env: { ...process.env, SSL_CERT_FILE: "/etc/ssl/cert.pem" },
-  });
+  const ytDlp = spawn(
+    "yt-dlp",
+    [
+      "-f",
+      format,
+      "-o",
+      "-",
+      "--no-warnings",
+      "--no-check-certificate",
+      url,
+    ],
+    {
+      env: { ...process.env, SSL_CERT_FILE: "/etc/ssl/certs/ca-certificates.crt" },
+    }
+  );
 
   ytDlp.stdout.pipe(res);
 
   ytDlp.stderr.on("data", (data) => {
-    console.error(`yt-dlp: ${data}`);
+    console.error(`yt-dlp error: ${data}`);
   });
 
   ytDlp.on("close", (code) => {
-    if (code !== 0) res.end();
+    if (code !== 0) {
+      console.error("Download failed");
+      res.end();
+    }
   });
 });
 
-app.listen(PORT, () =>
-  console.log(`✅ Server running at http://localhost:${PORT}`)
-);
+/**
+ * Start server
+ */
+app.listen(PORT, () => {
+  console.log(`✅ Server running on port ${PORT}`);
+});
